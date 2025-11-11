@@ -1,0 +1,93 @@
+.admin-dashboard {
+  padding: 30px;
+  background: #f8f9fa;
+  font-family: "Segoe UI", sans-serif;
+}
+
+.admin-dashboard h1 {
+  text-align: center;
+  color: #222;
+}
+
+.charts {
+  display: flex;
+  justify-content: space-around;
+  flex-wrap: wrap;
+  margin-bottom: 40px;
+}
+
+.chart-card {
+  background: white;
+  padding: 20px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  width: 45%;
+  min-width: 320px;
+  text-align: center;
+}
+
+.filter-section {
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.filter-section select {
+  padding: 8px;
+  font-size: 16px;
+  border-radius: 6px;
+}
+
+.issues-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  justify-content: center;
+}
+
+.issue-card {
+  background: white;
+  width: 320px;
+  border-radius: 10px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+}
+
+.issue-card img {
+  width: 100%;
+  height: 200px;
+  object-fit: cover;
+}
+
+.issue-info {
+  padding: 15px;
+}
+
+.issue-info h4 {
+  margin: 0 0 10px;
+  color: #333;
+}
+
+.actions {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.actions button {
+  border: none;
+  padding: 8px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: white;
+  font-weight: 500;
+}
+
+.actions button:nth-child(1) {
+  background-color: #4caf50;
+}
+.actions button:nth-child(2) {
+  background-color: #ff9800;
+}
+.actions button:nth-child(3) {
+  background-color: #f44336;
+}
