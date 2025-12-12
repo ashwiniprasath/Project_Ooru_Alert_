@@ -5,42 +5,45 @@ const Issue = require("../models/Issue");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
-const { verifyFirebase, requireAuth, requireAdmin } = require("../middleware/verifyFirebase");
 const { body, validationResult } = require("express-validator");
 
-// setup uploads
+// IMPORT EMAIL FUNCTION
+const { sendAcknowledgementEmail } = require("../utils/email");
+
+// Setup uploads
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "./uploads";
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const storage = multer.diskStorage({
-  destination: function (req, file, cb) { cb(null, UPLOAD_DIR); },
+  destination: function (req, file, cb) {
+    cb(null, UPLOAD_DIR);
+  },
   filename: function (req, file, cb) {
     const ext = path.extname(file.originalname);
-    cb(null, `${Date.now()}-${Math.round(Math.random()*1e9)}${ext}`);
-  }
+    cb(null, `${Date.now()}-${Math.random().toString(36).substring(7)}${ext}`);
+  },
 });
 const upload = multer({
   storage,
   limits: { fileSize: parseInt(process.env.MAX_FILE_SIZE || "10485760") }, // 10MB default
 });
 
-// map category -> department (simple heuristic)
+// Map category -> department
 function mapDepartment(category) {
   const c = (category || "").toLowerCase();
   if (c.includes("road") || c.includes("pothole")) return "BBMP";
   if (c.includes("water") || c.includes("leak")) return "BWSSB";
-  if (c.includes("power") || c.includes("electric")) return "BESCOM";
+  if (c.includes("power") || c.includes("electri")) return "BESCOM";
   if (c.includes("safety") || c.includes("crime")) return "Safety";
   return "Others";
 }
 
 /**
  * POST /api/issues
- * Accepts form-data (multipart). Optional auth token in Authorization header.
+ * Accepts form-data (multipart). No Firebase auth required.
  */
 router.post(
   "/",
-  verifyFirebase,
   upload.single("image"),
   [
     body("title").notEmpty().withMessage("Title required"),
@@ -49,7 +52,8 @@ router.post(
   ],
   async (req, res) => {
     const errors = validationResult(req);
-    if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+    if (!errors.isEmpty())
+      return res.status(400).json({ errors: errors.array() });
 
     try {
       const payload = req.body;
@@ -66,18 +70,32 @@ router.post(
         area: payload.area,
         severity: payload.severity || "Low",
         anonymous: payload.anonymous === "true" || payload.anonymous === true,
-        userId: payload.userId || (req.user ? req.user.uid : undefined) || undefined,
-        name: payload.name || (req.user ? req.user.name : "User"),
+        userId: payload.userId || undefined,
+        name: payload.name || "User",
       });
 
       if (file) {
         issue.image = file.filename;
         issue.imageMimeType = file.mimetype;
-        // optionally store full url:
         issue.imageUrl = `${req.protocol}://${req.get("host")}/uploads/${file.filename}`;
       }
 
+      // Save issue to DB
       await issue.save();
+
+      /* SEND ACKNOWLEDGEMENT EMAIL (if provided) */
+      try {
+        const userEmail = payload.email || payload.userEmail;
+        if (userEmail) {
+          await sendAcknowledgementEmail(userEmail, issue);
+          console.log("Acknowledgement email sent →", userEmail);
+        } else {
+          console.log("No user email provided → skipping acknowledgement email");
+        }
+      } catch (emailErr) {
+        console.error("Failed to send acknowledgement email:", emailErr && (emailErr.message || emailErr));
+      }
+
       return res.status(201).json(issue);
     } catch (err) {
       console.error("Create issue error:", err);
@@ -88,7 +106,7 @@ router.post(
 
 /**
  * GET /api/issues
- * Public listing (for public dashboard). Optionally query params: status, area, category, limit, page
+ * Public listing (for public dashboard).
  */
 router.get("/", async (req, res) => {
   try {
@@ -104,7 +122,6 @@ router.get("/", async (req, res) => {
       .skip((parseInt(page) - 1) * parseInt(limit))
       .lean();
 
-    // compute imageUrl if not present
     const host = `${req.protocol}://${req.get("host")}`;
     const normalized = issues.map((i) => {
       if (i.image && !i.imageUrl) i.imageUrl = `${host}/uploads/${i.image}`;
@@ -120,16 +137,11 @@ router.get("/", async (req, res) => {
 
 /**
  * GET /api/issues/user/:userId
- * Return issues belonging to userId. Auth required OR public if anonymous
+ * Return issues belonging to userId. (No auth — public.)
  */
-router.get("/user/:userId", verifyFirebase, async (req, res) => {
+router.get("/user/:userId", async (req, res) => {
   const { userId } = req.params;
   try {
-    // If requester is not admin, ensure they request their own data
-    if (!req.user) return res.status(401).json({ message: "Authentication required" });
-    if (req.user.uid !== userId && req.user.role !== "admin")
-      return res.status(403).json({ message: "Forbidden" });
-
     const issues = await Issue.find({ userId }).sort({ createdAt: -1 }).lean();
     issues.forEach(i => {
       if (i.image && !i.imageUrl) i.imageUrl = `${req.protocol}://${req.get("host")}/uploads/${i.image}`;
@@ -158,15 +170,20 @@ router.get("/:id", async (req, res) => {
 
 /**
  * PUT /api/issues/:id
- * Update status/department/notes etc. Admin only.
+ * Update status/department/notes etc.
+ * Protected by ADMIN_KEY header (set ADMIN_KEY in .env).
  */
-router.put("/:id", verifyFirebase, requireAuth, async (req, res) => {
+router.put("/:id", async (req, res) => {
   try {
-    // only admins and maybe the original reporter can change certain fields
-    if (!req.user) return res.status(401).json({ message: "Authentication required" });
-    if (req.user.role !== "admin") {
-      // allow reporters to edit only if still unresolved (optional)
-      return res.status(403).json({ message: "Admin required to update issue" });
+    const adminKey = process.env.ADMIN_KEY;
+    if (adminKey) {
+      const provided = (req.headers["x-admin-key"] || "").toString();
+      if (!provided || provided !== adminKey) {
+        return res.status(403).json({ message: "Admin key required" });
+      }
+    } else {
+      // if no ADMIN_KEY is configured, block updates to be safe
+      return res.status(403).json({ message: "Admin updates disabled (no ADMIN_KEY configured)" });
     }
 
     const update = req.body;
@@ -181,20 +198,13 @@ router.put("/:id", verifyFirebase, requireAuth, async (req, res) => {
 });
 
 /**
- * GET /api/issues/stats
- * Returns aggregated counts for dashboards (area, status, department)
+ * GET /api/issues/stats/summary
  */
 router.get("/stats/summary", async (req, res) => {
   try {
-    const pipeline = [
-      {
-        $group: {
-          _id: "$status",
-          count: { $sum: 1 }
-        }
-      }
-    ];
-    const statusAgg = await Issue.aggregate(pipeline);
+    const statusAgg = await Issue.aggregate([
+      { $group: { _id: "$status", count: { $sum: 1 } } }
+    ]);
 
     const areaAgg = await Issue.aggregate([
       { $group: { _id: "$area", count: { $sum: 1 } } },
@@ -209,7 +219,7 @@ router.get("/stats/summary", async (req, res) => {
     res.json({
       status: statusAgg,
       area: areaAgg,
-      department: deptAgg
+      department: deptAgg,
     });
   } catch (err) {
     console.error("Stats:", err);

@@ -1,12 +1,17 @@
+// src/components/Navbar.jsx
 import React, { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { auth } from "../firebase";
 import { signOut } from "firebase/auth";
+import useUserRole from "../hooks/useUserRole"; // fixed import (default export)
 
 export default function Navbar({ user }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // get role from Firestore via hook
+  const { role, loadingRole } = useUserRole();
 
   const navLinks = [
     { name: "Home", path: "/" },
@@ -37,10 +42,9 @@ export default function Navbar({ user }) {
       position: "sticky",
       top: 0,
       zIndex: 1000,
-      
     },
     logo: {
-      fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",  
+      fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
       fontSize: "24px",
       fontWeight: "bold",
       color: "#2563eb",
@@ -98,7 +102,7 @@ export default function Navbar({ user }) {
       padding: "20px",
       boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
       borderRadius: "10px",
-      width: "180px",
+      width: "220px",
     },
   };
 
@@ -120,6 +124,9 @@ export default function Navbar({ user }) {
           </Link>
         ))}
 
+        {/* ROLE-BASED LINKS / LOGIN / DASHBOARD */}
+        {loadingRole && user && <span style={{ color: "#777" }}>Loading...</span>}
+
         {!user ? (
           <>
             <button
@@ -130,26 +137,70 @@ export default function Navbar({ user }) {
             >
               Login / Signup
             </button>
-            
+            <Link
+            to="/worker-signup"
+            style={styles.link(location.pathname === "/worker-signup")}
+>
+             Worker Signup
+             </Link>
+
             <button
               style={styles.navBtn}
               onClick={() => navigate("/admin-login")}
               onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
               onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
             >
-            Admin Login
+              Admin Login
             </button>
           </>
         ) : (
           <>
-            <button
-              style={styles.navBtn}
-              onClick={() => navigate("/dashboard")}
-              onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
-              onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
-            >
-              Dashboard
-            </button>
+            {/* show link according to role */}
+            {role === "user" && (
+              <button
+                style={styles.navBtn}
+                onClick={() => navigate("/dashboard")}
+                onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
+                onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
+              >
+                Dashboard
+              </button>
+            )}
+
+            {role === "worker" && (
+              <button
+                style={styles.navBtn}
+                onClick={() => navigate("/worker")}
+                onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
+                onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
+              >
+                Worker Panel
+              </button>
+            )}
+
+            {role === "admin" && (
+              <button
+                style={styles.navBtn}
+                onClick={() => navigate("/admin")}
+                onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
+                onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
+              >
+                Admin Dashboard
+              </button>
+            )}
+
+            {/* fallback: if role not determined yet, still show Dashboard */}
+            {!role && (
+              <button
+                style={styles.navBtn}
+                onClick={() => navigate("/dashboard")}
+                onMouseEnter={(e) => (e.target.style.backgroundColor = "#1d4ed8")}
+                onMouseLeave={(e) => (e.target.style.backgroundColor = "#2563eb")}
+              >
+                Dashboard
+              </button>
+            )}
+
             <button
               style={styles.logoutBtn}
               onClick={handleLogout}
@@ -212,15 +263,54 @@ export default function Navbar({ user }) {
           </>
         ) : (
           <>
-            <button
-              style={styles.navBtn}
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                navigate("/dashboard");
-              }}
-            >
-              Dashboard
-            </button>
+            {role === "user" && (
+              <button
+                style={styles.navBtn}
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  navigate("/dashboard");
+                }}
+              >
+                Dashboard
+              </button>
+            )}
+
+            {role === "worker" && (
+              <button
+                style={styles.navBtn}
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  navigate("/worker");
+                }}
+              >
+                Worker Panel
+              </button>
+            )}
+
+            {role === "admin" && (
+              <button
+                style={styles.navBtn}
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  navigate("/admin");
+                }}
+              >
+                Admin Dashboard
+              </button>
+            )}
+
+            {!role && (
+              <button
+                style={styles.navBtn}
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  navigate("/dashboard");
+                }}
+              >
+                Dashboard
+              </button>
+            )}
+
             <button
               style={styles.logoutBtn}
               onClick={() => {

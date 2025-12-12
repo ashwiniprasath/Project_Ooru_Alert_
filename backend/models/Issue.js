@@ -4,20 +4,33 @@ const mongoose = require("mongoose");
 const IssueSchema = new mongoose.Schema({
   title: { type: String, required: true },
   description: { type: String, required: true },
-  category: { type: String, default: "Other" }, // e.g., Road Damage, Water Leakage, etc.
-  department: { type: String, default: "Others" }, // optional derived field
+  category: { type: String, default: "Other" },
+  department: { type: String, default: "Others" },
   address: { type: String },
   landmark: { type: String },
   pincode: { type: String },
   area: { type: String },
   severity: { type: String, enum: ["Low", "Medium", "High", "Urgent"], default: "Low" },
-  image: { type: String }, // filename stored in uploads/
+  image: { type: String },
   imageMimeType: { type: String },
-  imageUrl: { type: String }, // computed on read if you want absolute url
+  imageUrl: { type: String },
+
   anonymous: { type: Boolean, default: false },
-  userId: { type: String }, // firebase uid
+  userId: { type: String },
   name: { type: String },
-  status: { type: String, enum: ["Unresolved","In Progress","Resolved","Pending"], default: "Unresolved" },
+
+  status: {
+    type: String,
+    enum: ["Unresolved", "In Progress", "Resolved", "Pending", "Assigned"],
+    default: "Unresolved"
+  },
+
+  // ⭐ NEW FIELDS WE NEED FOR WORKER INFO ⭐
+  assignedWorkerId: { type: mongoose.Schema.Types.ObjectId, ref: "Worker", default: null },
+  assignedWorkerName: { type: String, default: null },
+  assignedWorkerEmail: { type: String, default: null },
+  assignedAt: { type: Date, default: null },
+
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 }, { timestamps: true });
