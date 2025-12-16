@@ -10,6 +10,30 @@ const { body, validationResult } = require("express-validator");
 // IMPORT EMAIL FUNCTION
 const { sendAcknowledgementEmail } = require("../utils/email");
 
+// Firebase Admin (for verifying worker ID tokens)
+let admin;
+try {
+  admin = require("firebase-admin");
+  // only initialize if not already initialized elsewhere
+  if (!admin.apps || admin.apps.length === 0) {
+    // attempt to load service account from backend root
+    try {
+      const serviceAccount = require("../serviceAccountKey.json");
+      admin.initializeApp({
+        credential: admin.credential.cert(serviceAccount),
+      });
+      console.log("Firebase Admin initialized in routes/issues.js");
+    } catch (initErr) {
+      // If file missing or other error, we'll still proceed but token verification will fail.
+      console.warn("Firebase Admin initialization failed (serviceAccount missing or invalid). Worker token verification will not work.", initErr.message || initErr);
+    }
+  }
+} catch (e) {
+  // firebase-admin not installed — worker token verify will be disabled
+  console.warn("firebase-admin not available; worker token verification disabled.");
+  admin = null;
+}
+
 // Setup uploads
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "./uploads";
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -72,6 +96,7 @@ router.post(
         anonymous: payload.anonymous === "true" || payload.anonymous === true,
         userId: payload.userId || undefined,
         name: payload.name || "User",
+        status: "Assigned" in payload ? payload.status : "Unresolved",
       });
 
       if (file) {
@@ -125,6 +150,7 @@ router.get("/", async (req, res) => {
     const host = `${req.protocol}://${req.get("host")}`;
     const normalized = issues.map((i) => {
       if (i.image && !i.imageUrl) i.imageUrl = `${host}/uploads/${i.image}`;
+      if (i.completionImage && !i.completionImageUrl) i.completionImageUrl = `${host}/uploads/${i.completionImage}`;
       return i;
     });
 
@@ -145,6 +171,7 @@ router.get("/user/:userId", async (req, res) => {
     const issues = await Issue.find({ userId }).sort({ createdAt: -1 }).lean();
     issues.forEach(i => {
       if (i.image && !i.imageUrl) i.imageUrl = `${req.protocol}://${req.get("host")}/uploads/${i.image}`;
+      if (i.completionImage && !i.completionImageUrl) i.completionImageUrl = `${req.protocol}://${req.get("host")}/uploads/${i.completionImage}`;
     });
     res.json(issues);
   } catch (err) {
@@ -161,6 +188,7 @@ router.get("/:id", async (req, res) => {
     const issue = await Issue.findById(req.params.id).lean();
     if (!issue) return res.status(404).json({ message: "Not found" });
     if (issue.image && !issue.imageUrl) issue.imageUrl = `${req.protocol}://${req.get("host")}/uploads/${issue.image}`;
+    if (issue.completionImage && !issue.completionImageUrl) issue.completionImageUrl = `${req.protocol}://${req.get("host")}/uploads/${issue.completionImage}`;
     res.json(issue);
   } catch (err) {
     console.error(err);
@@ -171,28 +199,94 @@ router.get("/:id", async (req, res) => {
 /**
  * PUT /api/issues/:id
  * Update status/department/notes etc.
- * Protected by ADMIN_KEY header (set ADMIN_KEY in .env).
+ * Allows:
+ *  - Admin updates when x-admin-key matches ADMIN_KEY
+ *  - Assigned worker updates when Authorization: Bearer <firebase idToken> is provided and token uid === issue.assignedWorkerId
+ * Accepts multipart/form-data with "completionImage" field (for worker uploads).
  */
-router.put("/:id", async (req, res) => {
+router.put("/:id", upload.single("completionImage"), async (req, res) => {
   try {
     const adminKey = process.env.ADMIN_KEY;
-    if (adminKey) {
-      const provided = (req.headers["x-admin-key"] || "").toString();
-      if (!provided || provided !== adminKey) {
-        return res.status(403).json({ message: "Admin key required" });
+    const providedKey = (req.headers["x-admin-key"] || "").toString();
+    const isAdminRequest = adminKey && providedKey && providedKey === adminKey;
+
+    // Load the current issue so we can check assignedWorkerId and validate fields
+    const issue = await Issue.findById(req.params.id);
+    if (!issue) return res.status(404).json({ message: "Not found" });
+
+    // verify firebase token if present
+    let decodedToken = null;
+    const authHeader = (req.headers.authorization || "").toString();
+    if (authHeader.startsWith("Bearer ") && admin) {
+      const idToken = authHeader.split(" ")[1];
+      try {
+        decodedToken = await admin.auth().verifyIdToken(idToken);
+      } catch (err) {
+        // token invalid or verification failed
+        decodedToken = null;
       }
-    } else {
-      // if no ADMIN_KEY is configured, block updates to be safe
-      return res.status(403).json({ message: "Admin updates disabled (no ADMIN_KEY configured)" });
     }
 
-    const update = req.body;
-    update.updatedAt = Date.now();
-    const issue = await Issue.findByIdAndUpdate(req.params.id, update, { new: true });
-    if (!issue) return res.status(404).json({ message: "Not found" });
-    res.json(issue);
+    const isAssignedWorker = !!(decodedToken && ((issue.assignedWorkerId && decodedToken.uid === issue.assignedWorkerId) || (issue.assignedWorkerId && decodedToken.uid === String(issue.assignedWorkerId))));
+
+    if (!isAdminRequest && !isAssignedWorker) {
+      return res.status(403).json({ message: "Not authorized to update this issue" });
+    }
+
+    // Build update object
+    // - If admin: allow arbitrary fields from JSON body
+    // - If worker: allow only permitted fields and file upload
+    const update = {};
+    const file = req.file;
+
+    if (isAdminRequest) {
+      // allow admin to update any field passed in req.body
+      Object.assign(update, req.body);
+      update.updatedAt = Date.now();
+
+      // If admin sent a multipart file under completionImage, handle it (rare)
+      if (file) {
+        update.completionImage = file.filename;
+        update.completionImageMimeType = file.mimetype;
+        update.completionImageUrl = `${req.protocol}://${req.get("host")}/uploads/${file.filename}`;
+      }
+
+      // convert some common string boolean fields
+      if (typeof update.anonymous === "string") update.anonymous = update.anonymous === "true";
+    } else {
+      // worker update — only allow specific fields (status changes, completedBy, rejectedBy)
+      const allowed = ["status", "completedBy", "completedByName", "rejectedBy", "rejectedByName", "notes"];
+      for (const k of allowed) {
+        if (Object.prototype.hasOwnProperty.call(req.body, k)) {
+          update[k] = req.body[k];
+        }
+      }
+      update.updatedAt = Date.now();
+
+      // handle completion image if present (required for Completed)
+      if (file) {
+        update.completionImage = file.filename;
+        update.completionImageMimeType = file.mimetype;
+        update.completionImageUrl = `${req.protocol}://${req.get("host")}/uploads/${file.filename}`;
+      }
+    }
+
+    // If status present and equals 'Completed', set completedAt
+    if (update.status && update.status.toString().toLowerCase() === "completed") {
+      update.completedAt = Date.now();
+    }
+
+    // Perform update
+    const updated = await Issue.findByIdAndUpdate(req.params.id, update, { new: true });
+
+    // respond with normalized URLs
+    const host = `${req.protocol}://${req.get("host")}`;
+    if (updated.image && !updated.imageUrl) updated.imageUrl = `${host}/uploads/${updated.image}`;
+    if (updated.completionImage && !updated.completionImageUrl) updated.completionImageUrl = `${host}/uploads/${updated.completionImage}`;
+
+    res.json(updated);
   } catch (err) {
-    console.error("Update issue:", err);
+    console.error("Update issue:", err && (err.stack || err));
     res.status(500).json({ message: "Server error" });
   }
 });
